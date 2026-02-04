@@ -1,0 +1,1013 @@
+_format_version: "3.0"
+_transform: true
+
+# JWT Consumer - Represents users who own tokens (not the auth service)
+consumers:
+  - username: jwt-users
+    jwt_secrets:
+      - key: booking-platform
+        secret: your-super-secret-jwt-key-change-in-production
+
+services:
+  # Auth Service - Mixed (Some public, some protected routes)
+  # Public: /login, /register, /refresh
+  # Protected: /users, /me, /logout, /change-password
+  - name: auth-service
+    url: http://auth-service:8081
+    routes:
+      - name: auth-routes
+        paths:
+          - /api/v1/auth
+        strip_path: false
+        methods:
+          - GET
+          - POST
+          - PUT
+          - DELETE
+          - PATCH
+          - OPTIONS
+    plugins:
+      - name: rate-limiting
+        config:
+          minute: 60
+          hour: 500
+          policy: local
+      # Dynamic CORS + JWT parsing for protected auth routes
+      - name: pre-function
+        config:
+          access:
+            - |-
+              return function()
+                -- Handle OPTIONS preflight request immediately
+                if kong.request.get_method() == "OPTIONS" then
+                  local origin = kong.request.get_header("Origin")
+                  if origin then
+                    kong.response.set_header("Access-Control-Allow-Origin", origin)
+                    kong.response.set_header("Access-Control-Allow-Credentials", "true")
+                    kong.response.set_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, PATCH")
+                    kong.response.set_header("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, X-Requested-With, X-User-ID, X-Tenant-ID, X-User-Role")
+                    kong.response.set_header("Access-Control-Max-Age", "86400")
+                  end
+                  return kong.response.exit(204)
+                end
+                
+                -- Parse JWT and set headers for protected routes (if Authorization header exists)
+                local auth_header = kong.request.get_header("authorization")
+                if not auth_header then
+                  return
+                end
+                
+                local token = auth_header:match("Bearer%s+(.+)")
+                if not token then
+                  return
+                end
+                
+                -- Extract payload (middle part between dots)
+                local first_dot = token:find("%.")
+                if not first_dot then
+                  return
+                end
+                
+                local second_dot = token:find("%.", first_dot + 1)
+                if not second_dot then
+                  return
+                end
+                
+                -- Get base64url payload
+                local payload_b64 = token:sub(first_dot + 1, second_dot - 1)
+                
+                -- Convert base64url to base64
+                payload_b64 = payload_b64:gsub("-", "+"):gsub("_", "/")
+                
+                -- Add padding
+                local remainder = #payload_b64 % 4
+                if remainder > 0 then
+                  payload_b64 = payload_b64 .. string.rep("=", 4 - remainder)
+                end
+                
+                -- Decode base64
+                local payload_json = ngx.decode_base64(payload_b64)
+                if not payload_json then
+                  return
+                end
+                
+                -- Extract claims using pattern matching (sandbox-safe)
+                local sub = payload_json:match('"sub"%s*:%s*"([^"]+)"')
+                local role = payload_json:match('"role"%s*:%s*"([^"]+)"')
+                local tenant_id = payload_json:match('"tenant_id"%s*:%s*"([^"]+)"')
+                
+                -- Set headers for backend service
+                if sub then
+                  kong.service.request.set_header("X-User-ID", sub)
+                end
+                if role then
+                  kong.service.request.set_header("X-User-Role", role)
+                end
+                if tenant_id then
+                  kong.service.request.set_header("X-Tenant-ID", tenant_id)
+                end
+              end
+          header_filter:
+            - |-
+              return function()
+                local origin = kong.request.get_header("Origin")
+                if origin then
+                  -- Allow any origin (works for wifi, mobile, localhost, etc.)
+                  kong.response.set_header("Access-Control-Allow-Origin", origin)
+                  kong.response.set_header("Access-Control-Allow-Credentials", "true")
+                  kong.response.set_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, PATCH")
+                  kong.response.set_header("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, X-Requested-With, X-User-ID, X-Tenant-ID, X-User-Role")
+                  kong.response.set_header("Access-Control-Expose-Headers", "Authorization, Content-Type")
+                end
+              end
+      # CORS plugin removed - handled by pre-function above (avoids wildcard + credentials conflict)
+
+  # Tenant Service - PROTECTED (JWT validation + forward user info)
+  - name: tenant-service
+    url: http://tenant-service:8082
+    routes:
+      - name: tenant-routes
+        paths:
+          - /api/v1/tenants
+        strip_path: false
+        methods:
+          - GET
+          - POST
+          - PUT
+          - DELETE
+          - PATCH
+          - OPTIONS
+    plugins:
+      - name: jwt
+        config:
+          secret_is_base64: false
+          run_on_preflight: false
+          header_names:
+            - authorization
+          claims_to_verify:
+            - exp
+          key_claim_name: iss
+          maximum_expiration: 86400
+      - name: pre-function
+        config:
+          access:
+            - |-
+              return function()
+                -- CORS: Handle OPTIONS preflight request immediately (before JWT validation)
+                if kong.request.get_method() == "OPTIONS" then
+                  local origin = kong.request.get_header("Origin")
+                  if origin then
+                    kong.response.set_header("Access-Control-Allow-Origin", origin)
+                    kong.response.set_header("Access-Control-Allow-Credentials", "true")
+                    kong.response.set_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, PATCH")
+                    kong.response.set_header("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, X-Requested-With, X-User-ID, X-Tenant-ID, X-User-Role")
+                    kong.response.set_header("Access-Control-Max-Age", "86400")
+                  end
+                  return kong.response.exit(204)
+                end
+                
+                -- JWT: Manually parse JWT from Authorization header (Kong 3.4 sandbox-safe)
+                local auth_header = kong.request.get_header("authorization")
+                if not auth_header then
+                  return
+                end
+                
+                local token = auth_header:match("Bearer%s+(.+)")
+                if not token then
+                  return
+                end
+                
+                -- Extract payload (middle part between dots)
+                local first_dot = token:find("%.")
+                if not first_dot then
+                  return
+                end
+                
+                local second_dot = token:find("%.", first_dot + 1)
+                if not second_dot then
+                  return
+                end
+                
+                -- Get base64url payload
+                local payload_b64 = token:sub(first_dot + 1, second_dot - 1)
+                
+                -- Convert base64url to base64
+                payload_b64 = payload_b64:gsub("-", "+"):gsub("_", "/")
+                
+                -- Add padding
+                local remainder = #payload_b64 % 4
+                if remainder > 0 then
+                  payload_b64 = payload_b64 .. string.rep("=", 4 - remainder)
+                end
+                
+                -- Decode base64
+                local payload_json = ngx.decode_base64(payload_b64)
+                if not payload_json then
+                  return
+                end
+                
+                -- Extract JSON values using regex (sandbox-safe)
+                local function extract_value(key)
+                  -- Try with quotes first: "key": "value"
+                  local pattern1 = '"' .. key .. '"%s*:%s*"([^"]+)"'
+                  local value = payload_json:match(pattern1)
+                  if value then
+                    return value
+                  end
+                  -- Fallback: try without quotes: "key": value (for non-string values)
+                  local pattern2 = '"' .. key .. '"%s*:%s*([^,}]+)'
+                  value = payload_json:match(pattern2)
+                  if value then
+                    -- Remove whitespace
+                    return value:match("^%s*(.-)%s*$")
+                  end
+                  return nil
+                end
+                
+                -- Extract and set headers
+                local sub = extract_value("sub")
+                local tenant_id = extract_value("tenant_id")
+                local role = extract_value("role")
+                local email = extract_value("email")
+                local session_id = extract_value("session_id")
+                local jti = extract_value("jti")
+                
+                if sub then
+                  kong.service.request.set_header("X-User-ID", sub)
+                end
+                if tenant_id then
+                  kong.service.request.set_header("X-Tenant-ID", tenant_id)
+                end
+                if role then
+                  kong.service.request.set_header("X-User-Role", role)
+                end
+                if email then
+                  kong.service.request.set_header("X-User-Email", email)
+                end
+                if session_id then
+                  kong.service.request.set_header("X-Session-ID", session_id)
+                end
+                if jti or session_id then
+                  kong.service.request.set_header("X-JTI", jti or session_id)
+                end
+              end
+          header_filter:
+            - |-
+              return function()
+                -- CORS: Allow any origin from any network (wifi, mobile, etc.)
+                local origin = kong.request.get_header("Origin")
+                if origin then
+                  kong.response.set_header("Access-Control-Allow-Origin", origin)
+                  kong.response.set_header("Access-Control-Allow-Credentials", "true")
+                  kong.response.set_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, PATCH")
+                  kong.response.set_header("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, X-Requested-With, X-User-ID, X-Tenant-ID, X-User-Role")
+                  kong.response.set_header("Access-Control-Expose-Headers", "Authorization, Content-Type")
+                end
+              end
+      - name: rate-limiting
+        config:
+          minute: 60
+          hour: 1000
+          policy: local
+      - name: request-transformer
+        config:
+          add:
+            headers:
+              - "X-Internal-Service:false"
+      # CORS handled by pre-function header_filter above (removed redundant cors plugin)
+
+  # Catalog Service - PROTECTED
+  # Serves: /api/v1/categories, /api/v1/services (flat) and /api/v1/tenants/:id/catalog/* (legacy)
+  - name: catalog-service
+    url: http://catalog-service:8083
+    routes:
+      - name: catalog-routes-flat
+        paths:
+          - /api/v1/categories
+          - /api/v1/services
+        strip_path: false
+        methods:
+          - GET
+          - POST
+          - PUT
+          - DELETE
+          - PATCH
+          - OPTIONS
+      - name: catalog-routes-legacy
+        paths:
+          - ~/api/v1/tenants/[^/]+/catalog
+        strip_path: false
+        methods:
+          - GET
+          - POST
+          - PUT
+          - DELETE
+          - PATCH
+          - OPTIONS
+    plugins:
+      - name: jwt
+        config:
+          secret_is_base64: false
+          run_on_preflight: false
+          header_names:
+            - authorization
+          claims_to_verify:
+            - exp
+          key_claim_name: iss
+          maximum_expiration: 86400
+      - name: pre-function
+        config:
+          access:
+            - |-
+              return function()
+                -- CORS: Handle OPTIONS preflight request immediately (before JWT validation)
+                if kong.request.get_method() == "OPTIONS" then
+                  local origin = kong.request.get_header("Origin")
+                  if origin then
+                    kong.response.set_header("Access-Control-Allow-Origin", origin)
+                    kong.response.set_header("Access-Control-Allow-Credentials", "true")
+                    kong.response.set_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, PATCH")
+                    kong.response.set_header("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, X-Requested-With, X-User-ID, X-Tenant-ID, X-User-Role")
+                    kong.response.set_header("Access-Control-Max-Age", "86400")
+                  end
+                  return kong.response.exit(204)
+                end
+                
+                -- JWT: Manually parse JWT from Authorization header (Kong 3.4 sandbox-safe)
+                local auth_header = kong.request.get_header("authorization")
+                if not auth_header then
+                  return
+                end
+                
+                local token = auth_header:match("Bearer%s+(.+)")
+                if not token then
+                  return
+                end
+                
+                -- Extract payload (middle part between dots)
+                local first_dot = token:find("%.")
+                if not first_dot then
+                  return
+                end
+                
+                local second_dot = token:find("%.", first_dot + 1)
+                if not second_dot then
+                  return
+                end
+                
+                -- Get base64url payload
+                local payload_b64 = token:sub(first_dot + 1, second_dot - 1)
+                
+                -- Convert base64url to base64
+                payload_b64 = payload_b64:gsub("-", "+"):gsub("_", "/")
+                
+                -- Add padding
+                local remainder = #payload_b64 % 4
+                if remainder > 0 then
+                  payload_b64 = payload_b64 .. string.rep("=", 4 - remainder)
+                end
+                
+                -- Decode base64
+                local payload_json = ngx.decode_base64(payload_b64)
+                if not payload_json then
+                  return
+                end
+                
+                -- Extract JSON values using regex (sandbox-safe)
+                local function extract_value(key)
+                  -- Try with quotes first: "key": "value"
+                  local pattern1 = '"' .. key .. '"%s*:%s*"([^"]+)"'
+                  local value = payload_json:match(pattern1)
+                  if value then
+                    return value
+                  end
+                  -- Fallback: try without quotes: "key": value (for non-string values)
+                  local pattern2 = '"' .. key .. '"%s*:%s*([^,}]+)'
+                  value = payload_json:match(pattern2)
+                  if value then
+                    -- Remove whitespace
+                    return value:match("^%s*(.-)%s*$")
+                  end
+                  return nil
+                end
+                
+                -- Extract and set headers
+                local sub = extract_value("sub")
+                local tenant_id = extract_value("tenant_id")
+                local role = extract_value("role")
+                local email = extract_value("email")
+                local session_id = extract_value("session_id")
+                local jti = extract_value("jti")
+                
+                if sub then
+                  kong.service.request.set_header("X-User-ID", sub)
+                end
+                if tenant_id then
+                  kong.service.request.set_header("X-Tenant-ID", tenant_id)
+                end
+                if role then
+                  kong.service.request.set_header("X-User-Role", role)
+                end
+                if email then
+                  kong.service.request.set_header("X-User-Email", email)
+                end
+                if session_id then
+                  kong.service.request.set_header("X-Session-ID", session_id)
+                end
+                if jti or session_id then
+                  kong.service.request.set_header("X-JTI", jti or session_id)
+                end
+              end
+          header_filter:
+            - |-
+              return function()
+                -- CORS: Allow any origin from any network (wifi, mobile, etc.)
+                local origin = kong.request.get_header("Origin")
+                if origin then
+                  kong.response.set_header("Access-Control-Allow-Origin", origin)
+                  kong.response.set_header("Access-Control-Allow-Credentials", "true")
+                  kong.response.set_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, PATCH")
+                  kong.response.set_header("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, X-Requested-With, X-User-ID, X-Tenant-ID, X-User-Role")
+                  kong.response.set_header("Access-Control-Expose-Headers", "Authorization, Content-Type")
+                end
+              end
+      - name: rate-limiting
+        config:
+          minute: 60
+          hour: 1000
+          policy: local
+      - name: request-transformer
+        config:
+          add:
+            headers:
+              - "X-Internal-Service:false"
+      # CORS handled by pre-function header_filter above (removed redundant cors plugin)
+
+  # Booking Service - PROTECTED
+  - name: booking-service
+    url: http://booking-service:8084
+    routes:
+      - name: booking-routes
+        paths:
+          - /api/v1/bookings
+        strip_path: false
+        methods:
+          - GET
+          - POST
+          - PUT
+          - DELETE
+          - PATCH
+          - OPTIONS
+    plugins:
+      - name: jwt
+        config:
+          secret_is_base64: false
+          run_on_preflight: false
+          header_names:
+            - authorization
+          claims_to_verify:
+            - exp
+          key_claim_name: iss
+          maximum_expiration: 86400
+      - name: pre-function
+        config:
+          access:
+            - |-
+              return function()
+                -- CORS: Handle OPTIONS preflight before JWT (browser sends no Authorization)
+                if kong.request.get_method() == "OPTIONS" then
+                  local origin = kong.request.get_header("Origin")
+                  if origin and origin ~= "" then
+                    kong.response.set_header("Access-Control-Allow-Origin", origin)
+                    kong.response.set_header("Access-Control-Allow-Credentials", "true")
+                    kong.response.set_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, PATCH")
+                    kong.response.set_header("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, X-Requested-With, X-User-ID, X-Tenant-ID, X-User-Role")
+                    kong.response.set_header("Access-Control-Max-Age", "86400")
+                  else
+                    -- When Origin is missing (e.g. some clients), use * so preflight can succeed
+                    kong.response.set_header("Access-Control-Allow-Origin", "*")
+                    kong.response.set_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, PATCH")
+                    kong.response.set_header("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, X-Requested-With, X-User-ID, X-Tenant-ID, X-User-Role")
+                    kong.response.set_header("Access-Control-Max-Age", "86400")
+                  end
+                  return kong.response.exit(204)
+                end
+                
+                -- JWT: Manually parse JWT from Authorization header (Kong 3.4 sandbox-safe)
+                local auth_header = kong.request.get_header("authorization")
+                if not auth_header then
+                  return
+                end
+                
+                local token = auth_header:match("Bearer%s+(.+)")
+                if not token then
+                  return
+                end
+                
+                -- Extract payload (middle part between dots)
+                local first_dot = token:find("%.")
+                if not first_dot then
+                  return
+                end
+                
+                local second_dot = token:find("%.", first_dot + 1)
+                if not second_dot then
+                  return
+                end
+                
+                -- Get base64url payload
+                local payload_b64 = token:sub(first_dot + 1, second_dot - 1)
+                
+                -- Convert base64url to base64
+                payload_b64 = payload_b64:gsub("-", "+"):gsub("_", "/")
+                
+                -- Add padding
+                local remainder = #payload_b64 % 4
+                if remainder > 0 then
+                  payload_b64 = payload_b64 .. string.rep("=", 4 - remainder)
+                end
+                
+                -- Decode base64
+                local payload_json = ngx.decode_base64(payload_b64)
+                if not payload_json then
+                  return
+                end
+                
+                -- Extract JSON values using regex (sandbox-safe)
+                local function extract_value(key)
+                  -- Try with quotes first: "key": "value"
+                  local pattern1 = '"' .. key .. '"%s*:%s*"([^"]+)"'
+                  local value = payload_json:match(pattern1)
+                  if value then
+                    return value
+                  end
+                  -- Fallback: try without quotes: "key": value (for non-string values)
+                  local pattern2 = '"' .. key .. '"%s*:%s*([^,}]+)'
+                  value = payload_json:match(pattern2)
+                  if value then
+                    -- Remove whitespace
+                    return value:match("^%s*(.-)%s*$")
+                  end
+                  return nil
+                end
+                
+                -- Extract and set headers
+                local sub = extract_value("sub")
+                local tenant_id = extract_value("tenant_id")
+                local role = extract_value("role")
+                local email = extract_value("email")
+                local session_id = extract_value("session_id")
+                local jti = extract_value("jti")
+                
+                if sub then
+                  kong.service.request.set_header("X-User-ID", sub)
+                end
+                if tenant_id then
+                  kong.service.request.set_header("X-Tenant-ID", tenant_id)
+                end
+                if role then
+                  kong.service.request.set_header("X-User-Role", role)
+                end
+                if email then
+                  kong.service.request.set_header("X-User-Email", email)
+                end
+                if session_id then
+                  kong.service.request.set_header("X-Session-ID", session_id)
+                end
+                if jti or session_id then
+                  kong.service.request.set_header("X-JTI", jti or session_id)
+                end
+              end
+          header_filter:
+            - |-
+              return function()
+                -- CORS: Allow any origin (wifi, mobile, cross-origin). Use * when Origin missing so error responses (401, 404, 500) still have CORS.
+                local origin = kong.request.get_header("Origin")
+                if origin and origin ~= "" then
+                  kong.response.set_header("Access-Control-Allow-Origin", origin)
+                  kong.response.set_header("Access-Control-Allow-Credentials", "true")
+                  kong.response.set_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, PATCH")
+                  kong.response.set_header("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, X-Requested-With, X-User-ID, X-Tenant-ID, X-User-Role")
+                  kong.response.set_header("Access-Control-Expose-Headers", "Authorization, Content-Type")
+                else
+                  kong.response.set_header("Access-Control-Allow-Origin", "*")
+                  kong.response.set_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, PATCH")
+                  kong.response.set_header("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, X-Requested-With, X-User-ID, X-Tenant-ID, X-User-Role")
+                end
+              end
+      - name: rate-limiting
+        config:
+          minute: 60
+          hour: 1000
+          policy: local
+      - name: request-transformer
+        config:
+          add:
+            headers:
+              - "X-Internal-Service:false"
+      # CORS handled by pre-function header_filter above (removed redundant cors plugin)
+
+  # Queue Service - PROTECTED
+  - name: queue-service
+    url: http://queue-service:8085
+    routes:
+      - name: queue-routes
+        paths:
+          - /api/v1/queue
+        strip_path: false
+        methods:
+          - GET
+          - POST
+          - PUT
+          - DELETE
+          - PATCH
+          - OPTIONS
+    plugins:
+      - name: jwt
+        config:
+          secret_is_base64: false
+          run_on_preflight: false
+          header_names:
+            - authorization
+          claims_to_verify:
+            - exp
+          key_claim_name: iss
+          maximum_expiration: 86400
+      - name: pre-function
+        config:
+          access:
+            - |-
+              return function()
+                -- JWT: Manually parse JWT from Authorization header (Kong 3.4 sandbox-safe)
+                local auth_header = kong.request.get_header("authorization")
+                if not auth_header then
+                  return
+                end
+                
+                local token = auth_header:match("Bearer%s+(.+)")
+                if not token then
+                  return
+                end
+                
+                -- Extract payload (middle part between dots)
+                local first_dot = token:find("%.")
+                if not first_dot then
+                  return
+                end
+                
+                local second_dot = token:find("%.", first_dot + 1)
+                if not second_dot then
+                  return
+                end
+                
+                -- Get base64url payload
+                local payload_b64 = token:sub(first_dot + 1, second_dot - 1)
+                
+                -- Convert base64url to base64
+                payload_b64 = payload_b64:gsub("-", "+"):gsub("_", "/")
+                
+                -- Add padding
+                local remainder = #payload_b64 % 4
+                if remainder > 0 then
+                  payload_b64 = payload_b64 .. string.rep("=", 4 - remainder)
+                end
+                
+                -- Decode base64
+                local payload_json = ngx.decode_base64(payload_b64)
+                if not payload_json then
+                  return
+                end
+                
+                -- Extract JSON values using regex (sandbox-safe)
+                local function extract_value(key)
+                  -- Try with quotes first: "key": "value"
+                  local pattern1 = '"' .. key .. '"%s*:%s*"([^"]+)"'
+                  local value = payload_json:match(pattern1)
+                  if value then
+                    return value
+                  end
+                  -- Fallback: try without quotes: "key": value (for non-string values)
+                  local pattern2 = '"' .. key .. '"%s*:%s*([^,}]+)'
+                  value = payload_json:match(pattern2)
+                  if value then
+                    -- Remove whitespace
+                    return value:match("^%s*(.-)%s*$")
+                  end
+                  return nil
+                end
+                
+                -- Extract and set headers
+                local sub = extract_value("sub")
+                local tenant_id = extract_value("tenant_id")
+                local role = extract_value("role")
+                local email = extract_value("email")
+                local session_id = extract_value("session_id")
+                local jti = extract_value("jti")
+                
+                if sub then
+                  kong.service.request.set_header("X-User-ID", sub)
+                end
+                if tenant_id then
+                  kong.service.request.set_header("X-Tenant-ID", tenant_id)
+                end
+                if role then
+                  kong.service.request.set_header("X-User-Role", role)
+                end
+                if email then
+                  kong.service.request.set_header("X-User-Email", email)
+                end
+                if session_id then
+                  kong.service.request.set_header("X-Session-ID", session_id)
+                end
+                if jti or session_id then
+                  kong.service.request.set_header("X-JTI", jti or session_id)
+                end
+              end
+          header_filter:
+            - |-
+              return function()
+                -- CORS: Allow any origin from any network (wifi, mobile, etc.)
+                local origin = kong.request.get_header("Origin")
+                if origin then
+                  kong.response.set_header("Access-Control-Allow-Origin", origin)
+                  kong.response.set_header("Access-Control-Allow-Credentials", "true")
+                  kong.response.set_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, PATCH")
+                  kong.response.set_header("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, X-Requested-With, X-User-ID, X-Tenant-ID, X-User-Role")
+                  kong.response.set_header("Access-Control-Expose-Headers", "Authorization, Content-Type")
+                end
+              end
+      - name: rate-limiting
+        config:
+          minute: 60
+          hour: 1000
+          policy: local
+      - name: request-transformer
+        config:
+          add:
+            headers:
+              - "X-Internal-Service:false"
+      # CORS handled by pre-function header_filter above (removed redundant cors plugin)
+
+  # Payment Service - PROTECTED
+  - name: payment-service
+    url: http://payment-service:8086
+    routes:
+      - name: payment-routes
+        paths:
+          - /api/v1/payments
+        strip_path: false
+        methods:
+          - GET
+          - POST
+          - PUT
+          - DELETE
+          - PATCH
+          - OPTIONS
+    plugins:
+      - name: jwt
+        config:
+          secret_is_base64: false
+          run_on_preflight: false
+          header_names:
+            - authorization
+          claims_to_verify:
+            - exp
+          key_claim_name: iss
+          maximum_expiration: 86400
+      - name: pre-function
+        config:
+          access:
+            - |-
+              return function()
+                -- JWT: Manually parse JWT from Authorization header (Kong 3.4 sandbox-safe)
+                local auth_header = kong.request.get_header("authorization")
+                if not auth_header then
+                  return
+                end
+                
+                local token = auth_header:match("Bearer%s+(.+)")
+                if not token then
+                  return
+                end
+                
+                -- Extract payload (middle part between dots)
+                local first_dot = token:find("%.")
+                if not first_dot then
+                  return
+                end
+                
+                local second_dot = token:find("%.", first_dot + 1)
+                if not second_dot then
+                  return
+                end
+                
+                -- Get base64url payload
+                local payload_b64 = token:sub(first_dot + 1, second_dot - 1)
+                
+                -- Convert base64url to base64
+                payload_b64 = payload_b64:gsub("-", "+"):gsub("_", "/")
+                
+                -- Add padding
+                local remainder = #payload_b64 % 4
+                if remainder > 0 then
+                  payload_b64 = payload_b64 .. string.rep("=", 4 - remainder)
+                end
+                
+                -- Decode base64
+                local payload_json = ngx.decode_base64(payload_b64)
+                if not payload_json then
+                  return
+                end
+                
+                -- Extract JSON values using regex (sandbox-safe)
+                local function extract_value(key)
+                  -- Try with quotes first: "key": "value"
+                  local pattern1 = '"' .. key .. '"%s*:%s*"([^"]+)"'
+                  local value = payload_json:match(pattern1)
+                  if value then
+                    return value
+                  end
+                  -- Fallback: try without quotes: "key": value (for non-string values)
+                  local pattern2 = '"' .. key .. '"%s*:%s*([^,}]+)'
+                  value = payload_json:match(pattern2)
+                  if value then
+                    -- Remove whitespace
+                    return value:match("^%s*(.-)%s*$")
+                  end
+                  return nil
+                end
+                
+                -- Extract and set headers
+                local sub = extract_value("sub")
+                local tenant_id = extract_value("tenant_id")
+                local role = extract_value("role")
+                local email = extract_value("email")
+                local session_id = extract_value("session_id")
+                local jti = extract_value("jti")
+                
+                if sub then
+                  kong.service.request.set_header("X-User-ID", sub)
+                end
+                if tenant_id then
+                  kong.service.request.set_header("X-Tenant-ID", tenant_id)
+                end
+                if role then
+                  kong.service.request.set_header("X-User-Role", role)
+                end
+                if email then
+                  kong.service.request.set_header("X-User-Email", email)
+                end
+                if session_id then
+                  kong.service.request.set_header("X-Session-ID", session_id)
+                end
+                if jti or session_id then
+                  kong.service.request.set_header("X-JTI", jti or session_id)
+                end
+              end
+          header_filter:
+            - |-
+              return function()
+                -- CORS: Allow any origin from any network (wifi, mobile, etc.)
+                local origin = kong.request.get_header("Origin")
+                if origin then
+                  kong.response.set_header("Access-Control-Allow-Origin", origin)
+                  kong.response.set_header("Access-Control-Allow-Credentials", "true")
+                  kong.response.set_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, PATCH")
+                  kong.response.set_header("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, X-Requested-With, X-User-ID, X-Tenant-ID, X-User-Role")
+                  kong.response.set_header("Access-Control-Expose-Headers", "Authorization, Content-Type")
+                end
+              end
+      - name: rate-limiting
+        config:
+          minute: 60
+          hour: 1000
+          policy: local
+      - name: request-transformer
+        config:
+          add:
+            headers:
+              - "X-Internal-Service:false"
+      # CORS handled by pre-function header_filter above (removed redundant cors plugin)
+
+  # AI Service - PROTECTED
+  - name: ai-service
+    url: http://ai-service:8087
+    routes:
+      - name: ai-routes
+        paths:
+          - /api/v1/predict-wait-time
+          - /api/v1/recommend-slot
+        strip_path: false
+        methods:
+          - POST
+    plugins:
+      - name: jwt
+        config:
+          secret_is_base64: false
+          run_on_preflight: false
+          header_names:
+            - authorization
+          claims_to_verify:
+            - exp
+          key_claim_name: iss
+          maximum_expiration: 86400
+      - name: pre-function
+        config:
+          access:
+            - |-
+              return function()
+                -- Manually parse JWT from Authorization header (Kong 3.4 sandbox-safe)
+                local auth_header = kong.request.get_header("authorization")
+                if not auth_header then
+                  return
+                end
+                
+                local token = auth_header:match("Bearer%s+(.+)")
+                if not token then
+                  return
+                end
+                
+                -- Extract payload (middle part between dots)
+                local first_dot = token:find("%.")
+                if not first_dot then
+                  return
+                end
+                
+                local second_dot = token:find("%.", first_dot + 1)
+                if not second_dot then
+                  return
+                end
+                
+                -- Get base64url payload
+                local payload_b64 = token:sub(first_dot + 1, second_dot - 1)
+                
+                -- Convert base64url to base64
+                payload_b64 = payload_b64:gsub("-", "+"):gsub("_", "/")
+                
+                -- Add padding
+                local remainder = #payload_b64 % 4
+                if remainder > 0 then
+                  payload_b64 = payload_b64 .. string.rep("=", 4 - remainder)
+                end
+                
+                -- Decode base64
+                local payload_json = ngx.decode_base64(payload_b64)
+                if not payload_json then
+                  return
+                end
+                
+                -- Extract JSON values using regex (sandbox-safe)
+                local function extract_value(key)
+                  -- Try with quotes first: "key": "value"
+                  local pattern1 = '"' .. key .. '"%s*:%s*"([^"]+)"'
+                  local value = payload_json:match(pattern1)
+                  if value then
+                    return value
+                  end
+                  -- Fallback: try without quotes: "key": value (for non-string values)
+                  local pattern2 = '"' .. key .. '"%s*:%s*([^,}]+)'
+                  value = payload_json:match(pattern2)
+                  if value then
+                    -- Remove whitespace
+                    return value:match("^%s*(.-)%s*$")
+                  end
+                  return nil
+                end
+                
+                -- Extract and set headers
+                local sub = extract_value("sub")
+                local tenant_id = extract_value("tenant_id")
+                local role = extract_value("role")
+                local email = extract_value("email")
+                local session_id = extract_value("session_id")
+                local jti = extract_value("jti")
+                
+                if sub then
+                  kong.service.request.set_header("X-User-ID", sub)
+                end
+                if tenant_id then
+                  kong.service.request.set_header("X-Tenant-ID", tenant_id)
+                end
+                if role then
+                  kong.service.request.set_header("X-User-Role", role)
+                end
+                if email then
+                  kong.service.request.set_header("X-User-Email", email)
+                end
+                if session_id then
+                  kong.service.request.set_header("X-Session-ID", session_id)
+                end
+                if jti or session_id then
+                  kong.service.request.set_header("X-JTI", jti or session_id)
+                end
+              end
+      - name: rate-limiting
+        config:
+          minute: 60
+          hour: 1000
+          policy: local
+      - name: request-transformer
+        config:
+          add:
+            headers:
+              - "X-Internal-Service:false"

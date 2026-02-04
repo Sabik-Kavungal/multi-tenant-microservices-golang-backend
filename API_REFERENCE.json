@@ -1,0 +1,717 @@
+{
+  "api": {
+    "base_url": "http://localhost:8000/api/v1",
+    "version": "v1",
+    "authentication": {
+      "type": "JWT Bearer Token",
+      "header": "Authorization",
+      "format": "Bearer <access_token>",
+      "token_expiration": {
+        "access_token": 900,
+        "access_token_unit": "seconds",
+        "refresh_token": 604800,
+        "refresh_token_unit": "seconds"
+      }
+    },
+    "cors": {
+      "enabled": true,
+      "origins": ["*"],
+      "credentials": true,
+      "methods": ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
+      "headers": ["Accept", "Content-Type", "Authorization", "X-User-ID", "X-Tenant-ID", "X-User-Role"]
+    }
+  },
+  "endpoints": {
+    "auth": {
+      "register": {
+        "method": "POST",
+        "path": "/api/v1/auth/register",
+        "description": "Register a new user account",
+        "authentication_required": false,
+        "request": {
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "email": "string (required, email format)",
+            "password": "string (required, min 8 characters)",
+            "first_name": "string (required)",
+            "last_name": "string (required)",
+            "tenant_id": "uuid (optional)"
+          },
+          "example": {
+            "email": "user@example.com",
+            "password": "SecurePassword123!",
+            "first_name": "John",
+            "last_name": "Doe"
+          }
+        },
+        "responses": {
+          "201": {
+            "success": true,
+            "message": "User registered successfully",
+            "user": {
+              "id": "uuid",
+              "email": "string",
+              "first_name": "string",
+              "last_name": "string",
+              "role": "USER",
+              "is_active": true
+            }
+          },
+          "400": {
+            "error": "validation_error",
+            "message": "Invalid input data"
+          }
+        }
+      },
+      "login": {
+        "method": "POST",
+        "path": "/api/v1/auth/login",
+        "description": "Authenticate user and receive JWT tokens",
+        "authentication_required": false,
+        "request": {
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "email": "string (required, email format)",
+            "password": "string (required)"
+          },
+          "example": {
+            "email": "user@example.com",
+            "password": "SecurePassword123!"
+          }
+        },
+        "responses": {
+          "200": {
+            "success": true,
+            "message": "Welcome back, John Doe!",
+            "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+            "refresh_token": "uuid",
+            "token_type": "Bearer",
+            "expires_in": 900,
+            "user": {
+              "id": "uuid",
+              "tenant_id": "uuid",
+              "email": "string",
+              "first_name": "string",
+              "last_name": "string",
+              "role": "ADMIN|STAFF|CUSTOMER",
+              "is_active": true
+            }
+          },
+          "401": {
+            "error": "authentication_failed",
+            "message": "Invalid email or password"
+          }
+        }
+      },
+      "refresh": {
+        "method": "POST",
+        "path": "/api/v1/auth/refresh",
+        "description": "Get new access token using refresh token",
+        "authentication_required": false,
+        "request": {
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "refresh_token": "string (required, UUID)"
+          },
+          "example": {
+            "refresh_token": "fd5c42f2-605a-4e40-9335-180bbadc423a"
+          }
+        },
+        "responses": {
+          "200": {
+            "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+            "refresh_token": "new-refresh-token-uuid",
+            "token_type": "Bearer",
+            "expires_in": 900
+          },
+          "401": {
+            "error": "token_refresh_failed",
+            "message": "Invalid or expired refresh token"
+          }
+        }
+      },
+      "logout": {
+        "method": "POST",
+        "path": "/api/v1/auth/logout",
+        "description": "Invalidate current session and blacklist access token",
+        "authentication_required": true,
+        "request": {
+          "headers": {
+            "Authorization": "Bearer <access_token>",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "refresh_token": "string (required, UUID)"
+          }
+        },
+        "responses": {
+          "200": {
+            "success": true,
+            "message": "Logged out successfully"
+          },
+          "401": {
+            "error": "unauthorized",
+            "message": "Invalid or expired token"
+          }
+        }
+      },
+      "me": {
+        "method": "GET",
+        "path": "/api/v1/auth/me",
+        "description": "Get current authenticated user's information",
+        "authentication_required": true,
+        "request": {
+          "headers": {
+            "Authorization": "Bearer <access_token>"
+          }
+        },
+        "responses": {
+          "200": {
+            "id": "uuid",
+            "email": "string",
+            "first_name": "string",
+            "last_name": "string",
+            "role": "ADMIN|STAFF|CUSTOMER",
+            "tenant_id": "uuid",
+            "is_active": true
+          },
+          "401": {
+            "error": "unauthorized",
+            "message": "Invalid or expired token"
+          }
+        }
+      }
+    },
+    "tenants": {
+      "create": {
+        "method": "POST",
+        "path": "/api/v1/tenants",
+        "description": "Create a new tenant/organization",
+        "authentication_required": true,
+        "authorization": "Any authenticated user",
+        "request": {
+          "headers": {
+            "Authorization": "Bearer <access_token>",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "name": "string (required)",
+            "type": "string (required, CLINIC|SALON|FITNESS|OTHER)",
+            "owner_user_id": "uuid (required)",
+            "timezone": "string (optional, default: UTC)"
+          },
+          "example": {
+            "name": "Downtown Medical Clinic",
+            "type": "CLINIC",
+            "owner_user_id": "7ac45b69-b55a-4184-9163-f6bf2ac3eec9",
+            "timezone": "America/New_York"
+          }
+        },
+        "responses": {
+          "201": {
+            "id": "uuid",
+            "name": "string",
+            "type": "string",
+            "owner_user_id": "uuid",
+            "status": "ACTIVE",
+            "timezone": "string",
+            "created_at": "ISO8601 datetime",
+            "updated_at": "ISO8601 datetime"
+          },
+          "400": {
+            "error": "validation_error",
+            "message": "Invalid input data"
+          },
+          "401": {
+            "error": "unauthorized",
+            "message": "Invalid or expired token"
+          }
+        }
+      },
+      "get": {
+        "method": "GET",
+        "path": "/api/v1/tenants/{tenant_id}",
+        "description": "Get tenant by ID",
+        "authentication_required": true,
+        "authorization": "Tenant member or ADMIN",
+        "request": {
+          "headers": {
+            "Authorization": "Bearer <access_token>"
+          },
+          "path_parameters": {
+            "tenant_id": "uuid (required)"
+          }
+        },
+        "responses": {
+          "200": {
+            "id": "uuid",
+            "name": "string",
+            "type": "string",
+            "owner_user_id": "uuid",
+            "status": "ACTIVE|INACTIVE",
+            "timezone": "string",
+            "created_at": "ISO8601 datetime",
+            "updated_at": "ISO8601 datetime"
+          },
+          "401": {
+            "error": "unauthorized",
+            "message": "Invalid or expired token"
+          },
+          "403": {
+            "error": "access_denied",
+            "message": "Insufficient permissions"
+          },
+          "404": {
+            "error": "not_found",
+            "message": "Tenant not found"
+          }
+        }
+      },
+      "update": {
+        "method": "PUT",
+        "path": "/api/v1/tenants/{tenant_id}",
+        "description": "Update tenant information",
+        "authentication_required": true,
+        "authorization": "Tenant owner or ADMIN",
+        "request": {
+          "headers": {
+            "Authorization": "Bearer <access_token>",
+            "Content-Type": "application/json"
+          },
+          "path_parameters": {
+            "tenant_id": "uuid (required)"
+          },
+          "body": {
+            "name": "string (optional)",
+            "timezone": "string (optional)"
+          }
+        },
+        "responses": {
+          "200": {
+            "id": "uuid",
+            "name": "string",
+            "type": "string",
+            "timezone": "string",
+            "updated_at": "ISO8601 datetime"
+          },
+          "401": {
+            "error": "unauthorized",
+            "message": "Invalid or expired token"
+          },
+          "403": {
+            "error": "access_denied",
+            "message": "Insufficient permissions"
+          }
+        }
+      },
+      "delete": {
+        "method": "DELETE",
+        "path": "/api/v1/tenants/{tenant_id}",
+        "description": "Delete tenant (soft delete)",
+        "authentication_required": true,
+        "authorization": "Tenant owner or ADMIN",
+        "request": {
+          "headers": {
+            "Authorization": "Bearer <access_token>"
+          },
+          "path_parameters": {
+            "tenant_id": "uuid (required)"
+          }
+        },
+        "responses": {
+          "200": {
+            "success": true,
+            "message": "Tenant deleted successfully"
+          },
+          "401": {
+            "error": "unauthorized",
+            "message": "Invalid or expired token"
+          },
+          "403": {
+            "error": "access_denied",
+            "message": "Insufficient permissions"
+          }
+        }
+      },
+      "get_settings": {
+        "method": "GET",
+        "path": "/api/v1/tenants/{tenant_id}/settings",
+        "description": "Get tenant settings",
+        "authentication_required": true,
+        "request": {
+          "headers": {
+            "Authorization": "Bearer <access_token>"
+          },
+          "path_parameters": {
+            "tenant_id": "uuid (required)"
+          }
+        },
+        "responses": {
+          "200": {
+            "tenant_id": "uuid",
+            "booking_advance_days": "integer",
+            "cancellation_hours": "integer",
+            "auto_confirm": "boolean",
+            "send_reminders": "boolean",
+            "reminder_hours_before": "integer"
+          }
+        }
+      },
+      "update_settings": {
+        "method": "PUT",
+        "path": "/api/v1/tenants/{tenant_id}/settings",
+        "description": "Update tenant settings",
+        "authentication_required": true,
+        "request": {
+          "headers": {
+            "Authorization": "Bearer <access_token>",
+            "Content-Type": "application/json"
+          },
+          "path_parameters": {
+            "tenant_id": "uuid (required)"
+          },
+          "body": {
+            "booking_advance_days": "integer (optional)",
+            "cancellation_hours": "integer (optional)",
+            "auto_confirm": "boolean (optional)",
+            "send_reminders": "boolean (optional)",
+            "reminder_hours_before": "integer (optional)"
+          }
+        },
+        "responses": {
+          "200": {
+            "tenant_id": "uuid",
+            "booking_advance_days": "integer",
+            "cancellation_hours": "integer",
+            "auto_confirm": "boolean",
+            "send_reminders": "boolean",
+            "reminder_hours_before": "integer"
+          }
+        }
+      },
+      "get_working_hours": {
+        "method": "GET",
+        "path": "/api/v1/tenants/{tenant_id}/working-hours",
+        "description": "Get tenant working hours",
+        "authentication_required": true,
+        "request": {
+          "headers": {
+            "Authorization": "Bearer <access_token>"
+          },
+          "path_parameters": {
+            "tenant_id": "uuid (required)"
+          }
+        },
+        "responses": {
+          "200": [
+            {
+              "id": "uuid",
+              "tenant_id": "uuid",
+              "day_of_week": "integer (0-6, 0=Sunday)",
+              "start_time": "string (HH:MM:SS)",
+              "end_time": "string (HH:MM:SS)",
+              "is_available": "boolean"
+            }
+          ]
+        }
+      },
+      "update_working_hours": {
+        "method": "PUT",
+        "path": "/api/v1/tenants/{tenant_id}/working-hours",
+        "description": "Update tenant working hours",
+        "authentication_required": true,
+        "request": {
+          "headers": {
+            "Authorization": "Bearer <access_token>",
+            "Content-Type": "application/json"
+          },
+          "path_parameters": {
+            "tenant_id": "uuid (required)"
+          },
+          "body": {
+            "working_hours": [
+              {
+                "day_of_week": "integer (0-6)",
+                "start_time": "string (HH:MM:SS)",
+                "end_time": "string (HH:MM:SS)",
+                "is_available": "boolean"
+              }
+            ]
+          }
+        },
+        "responses": {
+          "200": {
+            "success": true,
+            "message": "Working hours updated successfully"
+          }
+        }
+      },
+      "create_holiday": {
+        "method": "POST",
+        "path": "/api/v1/tenants/{tenant_id}/holidays",
+        "description": "Create a holiday for tenant",
+        "authentication_required": true,
+        "request": {
+          "headers": {
+            "Authorization": "Bearer <access_token>",
+            "Content-Type": "application/json"
+          },
+          "path_parameters": {
+            "tenant_id": "uuid (required)"
+          },
+          "body": {
+            "name": "string (required)",
+            "date": "string (required, YYYY-MM-DD)",
+            "is_recurring": "boolean (optional, default: false)"
+          }
+        },
+        "responses": {
+          "201": {
+            "id": "uuid",
+            "tenant_id": "uuid",
+            "name": "string",
+            "date": "string (YYYY-MM-DD)",
+            "is_recurring": "boolean",
+            "created_at": "ISO8601 datetime"
+          }
+        }
+      },
+      "get_holidays": {
+        "method": "GET",
+        "path": "/api/v1/tenants/{tenant_id}/holidays",
+        "description": "Get all holidays for tenant",
+        "authentication_required": true,
+        "request": {
+          "headers": {
+            "Authorization": "Bearer <access_token>"
+          },
+          "path_parameters": {
+            "tenant_id": "uuid (required)"
+          }
+        },
+        "responses": {
+          "200": [
+            {
+              "id": "uuid",
+              "tenant_id": "uuid",
+              "name": "string",
+              "date": "string (YYYY-MM-DD)",
+              "is_recurring": "boolean"
+            }
+          ]
+        }
+      },
+      "delete_holiday": {
+        "method": "DELETE",
+        "path": "/api/v1/tenants/{tenant_id}/holidays/{holiday_id}",
+        "description": "Delete a holiday",
+        "authentication_required": true,
+        "request": {
+          "headers": {
+            "Authorization": "Bearer <access_token>"
+          },
+          "path_parameters": {
+            "tenant_id": "uuid (required)",
+            "holiday_id": "uuid (required)"
+          }
+        },
+        "responses": {
+          "200": {
+            "success": true,
+            "message": "Holiday deleted successfully"
+          }
+        }
+      },
+      "create_staff": {
+        "method": "POST",
+        "path": "/api/v1/tenants/{tenant_id}/staff",
+        "description": "Add a staff member to tenant",
+        "authentication_required": true,
+        "request": {
+          "headers": {
+            "Authorization": "Bearer <access_token>",
+            "Content-Type": "application/json"
+          },
+          "path_parameters": {
+            "tenant_id": "uuid (required)"
+          },
+          "body": {
+            "user_id": "uuid (required)",
+            "role": "string (required, DOCTOR|NURSE|RECEPTIONIST|OTHER)",
+            "specialization": "string (optional)",
+            "is_active": "boolean (optional, default: true)"
+          }
+        },
+        "responses": {
+          "201": {
+            "id": "uuid",
+            "tenant_id": "uuid",
+            "user_id": "uuid",
+            "role": "string",
+            "specialization": "string",
+            "is_active": "boolean",
+            "created_at": "ISO8601 datetime"
+          }
+        }
+      },
+      "get_staff": {
+        "method": "GET",
+        "path": "/api/v1/tenants/{tenant_id}/staff",
+        "description": "Get all staff members for tenant",
+        "authentication_required": true,
+        "request": {
+          "headers": {
+            "Authorization": "Bearer <access_token>"
+          },
+          "path_parameters": {
+            "tenant_id": "uuid (required)"
+          }
+        },
+        "responses": {
+          "200": [
+            {
+              "id": "uuid",
+              "tenant_id": "uuid",
+              "user_id": "uuid",
+              "role": "string",
+              "specialization": "string",
+              "is_active": "boolean"
+            }
+          ]
+        }
+      },
+      "update_staff": {
+        "method": "PUT",
+        "path": "/api/v1/tenants/{tenant_id}/staff/{staff_id}",
+        "description": "Update staff member information",
+        "authentication_required": true,
+        "request": {
+          "headers": {
+            "Authorization": "Bearer <access_token>",
+            "Content-Type": "application/json"
+          },
+          "path_parameters": {
+            "tenant_id": "uuid (required)",
+            "staff_id": "uuid (required)"
+          },
+          "body": {
+            "role": "string (optional)",
+            "specialization": "string (optional)",
+            "is_active": "boolean (optional)"
+          }
+        },
+        "responses": {
+          "200": {
+            "id": "uuid",
+            "role": "string",
+            "specialization": "string",
+            "is_active": "boolean",
+            "updated_at": "ISO8601 datetime"
+          }
+        }
+      },
+      "delete_staff": {
+        "method": "DELETE",
+        "path": "/api/v1/tenants/{tenant_id}/staff/{staff_id}",
+        "description": "Remove staff member from tenant",
+        "authentication_required": true,
+        "request": {
+          "headers": {
+            "Authorization": "Bearer <access_token>"
+          },
+          "path_parameters": {
+            "tenant_id": "uuid (required)",
+            "staff_id": "uuid (required)"
+          }
+        },
+        "responses": {
+          "200": {
+            "success": true,
+            "message": "Staff member deleted successfully"
+          }
+        }
+      }
+    }
+  },
+  "error_codes": {
+    "validation_error": {
+      "status": 400,
+      "description": "Invalid request data or validation failed"
+    },
+    "authentication_failed": {
+      "status": 401,
+      "description": "Invalid email or password"
+    },
+    "unauthorized": {
+      "status": 401,
+      "description": "Missing or invalid JWT token"
+    },
+    "token_refresh_failed": {
+      "status": 401,
+      "description": "Invalid or expired refresh token"
+    },
+    "access_denied": {
+      "status": 403,
+      "description": "Insufficient permissions or tenant mismatch"
+    },
+    "not_found": {
+      "status": 404,
+      "description": "Resource not found"
+    },
+    "internal_error": {
+      "status": 500,
+      "description": "Unexpected server error"
+    }
+  },
+  "token_storage": {
+    "recommendations": {
+      "flutter": "flutter_secure_storage or shared_preferences with encryption",
+      "react_web": "httpOnly cookies (server-side) or sessionStorage (client-side)",
+      "react_native": "react-native-keychain or @react-native-async-storage/async-storage"
+    },
+    "structure": {
+      "access_token": "string (JWT)",
+      "refresh_token": "string (UUID)",
+      "token_type": "Bearer",
+      "expires_in": "integer (seconds)",
+      "expires_at": "integer (timestamp milliseconds)",
+      "user": {
+        "id": "uuid",
+        "tenant_id": "uuid",
+        "email": "string",
+        "first_name": "string",
+        "last_name": "string",
+        "role": "ADMIN|STAFF|CUSTOMER"
+      }
+    }
+  },
+  "best_practices": {
+    "token_management": [
+      "Never store tokens in localStorage (XSS vulnerable)",
+      "Use secure storage mechanisms",
+      "Refresh access token 1-2 minutes before expiration",
+      "Handle token refresh automatically in request interceptors",
+      "Clear tokens on logout"
+    ],
+    "error_handling": [
+      "Check response status codes",
+      "Handle 401 errors by attempting token refresh",
+      "Redirect to login if refresh fails",
+      "Display user-friendly error messages",
+      "Log errors for debugging"
+    ],
+    "security": [
+      "Always use HTTPS in production",
+      "Validate tokens on client side before making requests",
+      "Implement request timeouts",
+      "Use CORS properly configured on server",
+      "Sanitize user inputs"
+    ]
+  }
+}
